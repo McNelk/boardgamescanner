@@ -1,7 +1,8 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ActivityIndicator, Button, Linking, StyleSheet, Text, TextInput, View } from 'react-native';
 import { APP_KEY, PROXY_URL } from '../config';
+import { guessTitles, readLines } from '../ocr';
 
 type Candidate = { id: number; name: string; year: number | null; url: string };
 type LookupResult = {
@@ -19,13 +20,20 @@ const bggSearchUrl = (q: string) =>
 
 export default function Scanner() {
   const [permission, requestPermission] = useCameraPermissions();
+  const cameraRef = useRef<CameraView>(null);
+  const scanLock = useRef(false);
+  const [screen, setScreen] = useState<'camera' | 'barcode' | 'photo'>('camera');
   const [code, setCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<LookupResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [manual, setManual] = useState('');
+  const [guesses, setGuesses] = useState<string[]>([]);
+  const [photoText, setPhotoText] = useState('');
+  const [reading, setReading] = useState(false);
 
   async function lookup(ean: string) {
+    setScreen('barcode');
     setCode(ean);
     setLoading(true);
     setResult(null);
@@ -41,18 +49,43 @@ export default function Scanner() {
       if (!r.ok) setError(data.error ?? `Error ${r.status}`);
       else setResult(data);
     } catch {
-      setError('Could not reach the server (timeout). Check Wi-Fi, IP and firewall.');
+      setError('Could not reach the server (timeout). Check your connection.');
     } finally {
       clearTimeout(timer);
       setLoading(false);
     }
   }
 
+  async function readTitleFromPhoto() {
+    if (!cameraRef.current || reading) return;
+    setReading(true);
+    setError(null);
+    scanLock.current = true; // ignore barcodes while taking the photo
+    try {
+      const pic = await cameraRef.current.takePictureAsync({ quality: 0.7 });
+      if (!pic?.uri) throw new Error('no photo');
+      const lines = await readLines(pic.uri);
+      const g = guessTitles(lines);
+      setGuesses(g);
+      setPhotoText(g[0] ?? '');
+      setScreen('photo');
+    } catch {
+      scanLock.current = false;
+      setError('Could not read the photo. Try again.');
+    } finally {
+      setReading(false);
+    }
+  }
+
   function reset() {
+    scanLock.current = false;
+    setScreen('camera');
     setCode(null);
     setResult(null);
     setError(null);
     setManual('');
+    setGuesses([]);
+    setPhotoText('');
   }
 
   if (!permission) return <View />;
@@ -66,18 +99,56 @@ export default function Scanner() {
     );
   }
 
-  if (!code) {
+  if (screen === 'camera') {
     return (
       <View style={styles.container}>
         <CameraView
+          ref={cameraRef}
           style={StyleSheet.absoluteFill}
           facing="back"
           barcodeScannerSettings={{ barcodeTypes: ['ean13', 'ean8', 'upc_a', 'upc_e'] }}
-          onBarcodeScanned={({ data }) => lookup(data)}
+          onBarcodeScanned={({ data }) => {
+            if (scanLock.current) return;
+            scanLock.current = true;
+            lookup(data);
+          }}
         />
         <View style={styles.panel}>
           <Text style={styles.text}>Point the camera at a barcode</Text>
+          {error && <Text style={styles.text}>{error}</Text>}
+          <Button
+            title={reading ? 'Reading…' : 'No barcode? Photo of the box front'}
+            disabled={reading}
+            onPress={readTitleFromPhoto}
+          />
         </View>
+      </View>
+    );
+  }
+
+  if (screen === 'photo') {
+    return (
+      <View style={styles.result}>
+        <Text style={styles.small}>Text recognized on the box. Edit it if needed:</Text>
+        <TextInput
+          style={styles.input}
+          value={photoText}
+          onChangeText={setPhotoText}
+          placeholder="Game title"
+          placeholderTextColor="#888"
+        />
+        {guesses.length === 0 && (
+          <Text style={styles.text}>No text found. Try better light, or type the name.</Text>
+        )}
+        {guesses.slice(1).map((g) => (
+          <Button key={g} title={g} onPress={() => setPhotoText(g)} />
+        ))}
+        <Button
+          title="Search on BoardGameGeek"
+          disabled={!photoText.trim()}
+          onPress={() => Linking.openURL(bggSearchUrl(photoText.trim()))}
+        />
+        <Button title="Scan again" onPress={reset} />
       </View>
     );
   }
@@ -145,7 +216,7 @@ export default function Scanner() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12, padding: 24 },
-  panel: { position: 'absolute', bottom: 0, left: 0, right: 0, padding: 24, backgroundColor: 'rgba(0,0,0,0.7)', alignItems: 'center' },
+  panel: { position: 'absolute', bottom: 0, left: 0, right: 0, padding: 24, backgroundColor: 'rgba(0,0,0,0.7)', alignItems: 'center', gap: 8 },
   result: { flex: 1, backgroundColor: '#111', padding: 24, paddingTop: 64, gap: 12 },
   text: { color: '#fff', fontSize: 16 },
   small: { color: '#aaa', fontSize: 13 },
