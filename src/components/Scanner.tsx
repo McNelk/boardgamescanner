@@ -1,8 +1,8 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Button, Linking, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Button, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { APP_KEY, PROXY_URL } from '../config';
-import { guessTitles, readLines } from '../ocr';
+import { type OcrLine, readLines, titleLines } from '../ocr';
 
 type Candidate = { id: number; name: string; year: number | null; url: string };
 type LookupResult = {
@@ -18,6 +18,9 @@ const bggSearchUrl = (q: string) =>
   'https://boardgamegeek.com/geeksearch.php?action=search&objecttype=boardgame&q=' +
   encodeURIComponent(q);
 
+const textFor = (choices: OcrLine[], selected: number[]) =>
+  choices.filter((_, i) => selected.includes(i)).map((l) => l.text).join(' ');
+
 export default function Scanner() {
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView>(null);
@@ -28,7 +31,8 @@ export default function Scanner() {
   const [result, setResult] = useState<LookupResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [manual, setManual] = useState('');
-  const [guesses, setGuesses] = useState<string[]>([]);
+  const [choices, setChoices] = useState<OcrLine[]>([]);
+  const [selected, setSelected] = useState<number[]>([]);
   const [photoText, setPhotoText] = useState('');
   const [reading, setReading] = useState(false);
 
@@ -65,9 +69,10 @@ export default function Scanner() {
       const pic = await cameraRef.current.takePictureAsync({ quality: 0.7 });
       if (!pic?.uri) throw new Error('no photo');
       const lines = await readLines(pic.uri);
-      const g = guessTitles(lines);
-      setGuesses(g);
-      setPhotoText(g[0] ?? '');
+      const { choices: ch, preselected } = titleLines(lines);
+      setChoices(ch);
+      setSelected(preselected);
+      setPhotoText(textFor(ch, preselected));
       setScreen('photo');
     } catch {
       scanLock.current = false;
@@ -77,6 +82,12 @@ export default function Scanner() {
     }
   }
 
+  function toggleLine(i: number) {
+    const next = selected.includes(i) ? selected.filter((x) => x !== i) : [...selected, i];
+    setSelected(next);
+    setPhotoText(textFor(choices, next));
+  }
+
   function reset() {
     scanLock.current = false;
     setScreen('camera');
@@ -84,7 +95,8 @@ export default function Scanner() {
     setResult(null);
     setError(null);
     setManual('');
-    setGuesses([]);
+    setChoices([]);
+    setSelected([]);
     setPhotoText('');
   }
 
@@ -129,7 +141,25 @@ export default function Scanner() {
   if (screen === 'photo') {
     return (
       <View style={styles.result}>
-        <Text style={styles.small}>Text recognized on the box. Edit it if needed:</Text>
+        {choices.length === 0 ? (
+          <Text style={styles.text}>No text found. Try better light, or type the name.</Text>
+        ) : (
+          <>
+            <Text style={styles.small}>Tap the lines that belong to the title:</Text>
+            <View style={styles.chips}>
+              {choices.map((l, i) => (
+                <Pressable
+                  key={`${i}-${l.text}`}
+                  onPress={() => toggleLine(i)}
+                  style={[styles.chip, selected.includes(i) && styles.chipOn]}
+                >
+                  <Text style={styles.chipText}>{l.text}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </>
+        )}
+        <Text style={styles.small}>Search text (editable):</Text>
         <TextInput
           style={styles.input}
           value={photoText}
@@ -137,12 +167,6 @@ export default function Scanner() {
           placeholder="Game title"
           placeholderTextColor="#888"
         />
-        {guesses.length === 0 && (
-          <Text style={styles.text}>No text found. Try better light, or type the name.</Text>
-        )}
-        {guesses.slice(1).map((g) => (
-          <Button key={g} title={g} onPress={() => setPhotoText(g)} />
-        ))}
         <Button
           title="Search on BoardGameGeek"
           disabled={!photoText.trim()}
@@ -222,4 +246,8 @@ const styles = StyleSheet.create({
   small: { color: '#aaa', fontSize: 13 },
   title: { color: '#fff', fontSize: 28, fontWeight: 'bold' },
   input: { backgroundColor: '#222', color: '#fff', padding: 10, borderRadius: 6 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { backgroundColor: '#222', borderColor: '#444', borderWidth: 1, borderRadius: 16, paddingVertical: 8, paddingHorizontal: 12 },
+  chipOn: { backgroundColor: '#2a5bd7', borderColor: '#2a5bd7' },
+  chipText: { color: '#fff', fontSize: 14 },
 });

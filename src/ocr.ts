@@ -17,15 +17,16 @@ export async function readLines(uri: string): Promise<OcrLine[]> {
   return lines;
 }
 
-// Guess the title: on a box front it is usually the tallest text.
-export function guessTitles(lines: OcrLine[]): string[] {
-  if (lines.length === 0) return [];
+// Offer the larger lines in reading order; pre-select the largest ones.
+export function titleLines(lines: OcrLine[]): { choices: OcrLine[]; preselected: number[] } {
+  if (lines.length === 0) return { choices: [], preselected: [] };
   const maxH = Math.max(...lines.map((l) => l.height));
-  const big = lines
-    .filter((l) => l.height >= maxH * 0.7)
-    .sort((a, b) => a.top - b.top);
-  const joined = big.map((l) => l.text).join(' ');
-  const tallest = [...lines].sort((a, b) => b.height - a.height)[0].text;
-  const byHeight = [...lines].sort((a, b) => b.height - a.height).slice(0, 4).map((l) => l.text);
-  return [...new Set([joined, tallest, ...byHeight])].filter((s) => s.trim().length > 0);
+  const choices = lines
+    .filter((l) => l.height >= maxH * 0.4)
+    .sort((a, b) => a.top - b.top)
+    .slice(0, 12);
+  const preselected = choices
+    .map((l, i) => (l.height >= maxH * 0.7 ? i : -1))
+    .filter((i) => i >= 0);
+  return { choices, preselected };
 }
