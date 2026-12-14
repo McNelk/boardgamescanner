@@ -10,9 +10,11 @@ type LookupResult = {
   status: 'ok' | 'unknown_barcode' | 'lookup_failed';
   rawName?: string;
   cleanName?: string;
+  bggStatus?: string;
   candidates?: Candidate[];
   searchUrl?: string;
 };
+type SearchResult = { query: string; bggStatus: string; candidates: Candidate[]; searchUrl: string };
 
 const bggSearchUrl = (q: string) =>
   'https://boardgamegeek.com/geeksearch.php?action=search&objecttype=boardgame&q=' +
@@ -20,6 +22,43 @@ const bggSearchUrl = (q: string) =>
 
 const textFor = (choices: OcrLine[], selected: number[]) =>
   choices.filter((_, i) => selected.includes(i)).map((l) => l.text).join(' ');
+
+async function api<T>(path: string): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const r = await fetch(`${PROXY_URL}${path}`, {
+      headers: { 'x-app-key': APP_KEY },
+      signal: controller.signal,
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error ?? `Error ${r.status}`);
+    return data as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const errText = (e: unknown) =>
+  e instanceof Error && e.name === 'AbortError'
+    ? 'The server did not answer in time. Check your connection.'
+    : e instanceof Error
+      ? `Request failed: ${e.message}`
+      : 'Request failed.';
+
+function Candidates({ list }: { list: Candidate[] }) {
+  return (
+    <>
+      {list.slice(0, 5).map((c) => (
+        <Button
+          key={c.id}
+          title={`${c.name}${c.year ? ` (${c.year})` : ''}`}
+          onPress={() => Linking.openURL(c.url)}
+        />
+      ))}
+    </>
+  );
+}
 
 export default function Scanner() {
   const [permission, requestPermission] = useCameraPermissions();
@@ -35,6 +74,8 @@ export default function Scanner() {
   const [selected, setSelected] = useState<number[]>([]);
   const [photoText, setPhotoText] = useState('');
   const [reading, setReading] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [photoRes, setPhotoRes] = useState<SearchResult | null>(null);
 
   async function lookup(ean: string) {
     setScreen('barcode');
@@ -42,21 +83,27 @@ export default function Scanner() {
     setLoading(true);
     setResult(null);
     setError(null);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
     try {
-      const r = await fetch(`${PROXY_URL}/lookup?ean=${encodeURIComponent(ean)}`, {
-        headers: { 'x-app-key': APP_KEY },
-        signal: controller.signal,
-      });
-      const data = await r.json();
-      if (!r.ok) setError(data.error ?? `Error ${r.status}`);
-      else setResult(data);
-    } catch {
-      setError('Could not reach the server (timeout). Check your connection.');
+      setResult(await api<LookupResult>(`/lookup?ean=${encodeURIComponent(ean)}`));
+    } catch (e) {
+      setError(errText(e));
     } finally {
-      clearTimeout(timer);
       setLoading(false);
+    }
+  }
+
+  async function searchPhotoText() {
+    const q = photoText.trim();
+    if (!q) return;
+    setSearching(true);
+    setError(null);
+    setPhotoRes(null);
+    try {
+      setPhotoRes(await api<SearchResult>(`/search?q=${encodeURIComponent(q)}`));
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setSearching(false);
     }
   }
 
@@ -73,6 +120,7 @@ export default function Scanner() {
       setChoices(ch);
       setSelected(preselected);
       setPhotoText(textFor(ch, preselected));
+      setPhotoRes(null);
       setScreen('photo');
     } catch {
       scanLock.current = false;
@@ -86,6 +134,7 @@ export default function Scanner() {
     const next = selected.includes(i) ? selected.filter((x) => x !== i) : [...selected, i];
     setSelected(next);
     setPhotoText(textFor(choices, next));
+    setPhotoRes(null);
   }
 
   function reset() {
@@ -98,6 +147,8 @@ export default function Scanner() {
     setChoices([]);
     setSelected([]);
     setPhotoText('');
+    setPhotoRes(null);
+    setSearching(false);
   }
 
   if (!permission) return <View />;
@@ -163,15 +214,33 @@ export default function Scanner() {
         <TextInput
           style={styles.input}
           value={photoText}
-          onChangeText={setPhotoText}
+          onChangeText={(t) => {
+            setPhotoText(t);
+            setPhotoRes(null);
+          }}
           placeholder="Game title"
           placeholderTextColor="#888"
         />
         <Button
-          title="Search on BoardGameGeek"
-          disabled={!photoText.trim()}
-          onPress={() => Linking.openURL(bggSearchUrl(photoText.trim()))}
+          title={searching ? 'Searching…' : 'Find game'}
+          disabled={!photoText.trim() || searching}
+          onPress={searchPhotoText}
         />
+        {searching && <ActivityIndicator color="#fff" />}
+        {error && <Text style={styles.text}>{error}</Text>}
+
+        {photoRes && photoRes.candidates.length > 0 && <Candidates list={photoRes.candidates} />}
+        {photoRes && photoRes.candidates.length === 0 && (
+          <Text style={styles.text}>No board game found for this text. Edit it and try again.</Text>
+        )}
+        {photoRes && photoRes.bggStatus !== 'ok' && (
+          <Button
+            title="Open BoardGameGeek search"
+            onPress={() => Linking.openURL(photoRes.searchUrl)}
+          />
+        )}
+
+        <Text style={styles.small}>Data: BoardGameGeek</Text>
         <Button title="Scan again" onPress={reset} />
       </View>
     );
@@ -196,13 +265,11 @@ export default function Scanner() {
           <Text style={styles.title}>{result.cleanName}</Text>
           <Text style={styles.small}>Product name: {result.rawName}</Text>
           {result.candidates && result.candidates.length > 0 ? (
-            result.candidates.slice(0, 3).map((c) => (
-              <Button
-                key={c.id}
-                title={`${c.name}${c.year ? ` (${c.year})` : ''}`}
-                onPress={() => Linking.openURL(c.url)}
-              />
-            ))
+            <Candidates list={result.candidates} />
+          ) : result.bggStatus === 'ok' ? (
+            <Text style={styles.text}>
+              No board game found for this name. The barcode database may list a wrong product.
+            </Text>
           ) : (
             <Button
               title="Search on BoardGameGeek"
@@ -232,6 +299,7 @@ export default function Scanner() {
         </>
       )}
 
+      <Text style={styles.small}>Data: BoardGameGeek</Text>
       <Button title="Scan again" onPress={reset} />
     </View>
   );
