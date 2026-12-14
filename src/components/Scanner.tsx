@@ -1,6 +1,6 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Button, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Button, Image, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { APP_KEY, PROXY_URL } from '../config';
 import { type OcrLine, readLines, titleLines } from '../ocr';
 
@@ -57,6 +57,18 @@ function Candidates({ list }: { list: Candidate[] }) {
         />
       ))}
     </>
+  );
+}
+
+function PoweredByBgg() {
+  return (
+    <Pressable onPress={() => Linking.openURL('https://boardgamegeek.com')}>
+      <Image
+        source={require('../../assets/powered-by-bgg.png')}
+        style={{ width: 160, height: 40 }}
+        resizeMode="contain"
+      />
+    </Pressable>
   );
 }
 
@@ -240,7 +252,7 @@ export default function Scanner() {
           />
         )}
 
-        <Text style={styles.small}>Data: BoardGameGeek</Text>
+        <PoweredByBgg />
         <Button title="Scan again" onPress={reset} />
       </View>
     );
@@ -299,7 +311,7 @@ export default function Scanner() {
         </>
       )}
 
-      <Text style={styles.small}>Data: BoardGameGeek</Text>
+      <PoweredByBgg />
       <Button title="Scan again" onPress={reset} />
     </View>
   );
